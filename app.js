@@ -71,7 +71,26 @@ async function readRows(file){if(file.size>10*1024*1024)throw Error('Tệp vư�
 function detailRows(){const ex=exam();return scopedStudents(ex).map(s=>{const r=score(ex,s.id),c=classFor(s.id);return {NamHoc:year,HocKy:semester,Khoi:grade,Lop:c?.name,MaHS:s.code,HoTen:s.name,BaiKiemTra:ex?.name,Diem:r.value??'',TrangThai:r.status,NguongDat:threshold(ex,c?.id),NhanXet:r.note??''}})}
 function reportRows(ex=exam()){return rankRows(metricRows(ex)).map(r=>({NamHoc:year,HocKy:semester,Khoi:ex?.grade,BaiKiemTra:ex?.name,Lop:r.class_name,Hang:ex?.kind==='common'?r.rank:'',SiSo:r.total,CoDiem:r.n,TiLeThamDu:r.attendance,TrungBinh:r.avg,TrungVi:r.median,DoLechChuan:r.sd,TiLeDat:r.pass,DuLieu:r.n<r.total?'Tam thoi':'Da du diem'}))}
 async function refresh(){if(me()&&api.getMode()==='auth'){try{await api.reload();loadMessage='';}catch(error){loadMessage=error.message||'Chưa tải được dữ liệu Supabase.';render();return;}year=db().years.find(y=>y.status==='active')?.id??year;}if(me()&&api.getMode()==='live')remoteMetrics=await api.metrics(year,semester);render()}
-async function studentModal(id){const s=api.allowedStudents().find(s=>s.id===id);if(!s)throw Error('Không có quyền xem hồ sơ này');const rows=db().scores.filter(r=>r.student_id===id).map(r=>({r,x:db().assessments.find(x=>x.id===r.assessment_id)})).filter(a=>a.x).sort((a,b)=>a.x.date.localeCompare(b.x.date));const common=rows.filter(a=>a.x.kind==='common'&&a.x.year_id===year&&a.x.semester===Number(semester));modal(s.name,`<p class="muted">${e(s.code)} · Chỉ hiển thị dữ liệu thuộc quyền xem của tài khoản.</p>${lineChart([{name:'Điểm bài chung',values:common.map(a=>a.r.value)}],common.map(a=>a.x.date.slice(5)))}<div class="notice">Đường điểm thể hiện biến động kết quả; cần xét độ khó và nhóm bài trước khi kết luận tiến bộ.</div>${table(['Năm học','Bài kiểm tra','Ngày','Điểm','Trạng thái','Nhận xét'],rows.map(a=>`<tr><td>${e(a.x.year_id)}</td><td>${e(a.x.name)}</td><td>${e(a.x.date)}</td><td>${num(a.r.value,1)}</td><td>${e(STATUS[a.r.status])}</td><td>${e(a.r.note)}</td></tr>`).join(''))}<div class="form-footer">${action('↓ Xuất hồ sơ Excel','export-student','primary',`data-id="${e(id)}"`)}</div>`)}
+function studentComparisonChart(studentId, rows){
+ const studentClass=classFor(studentId);
+ const assessments=db().assessments.filter(x=>x.kind==='common' && x.year_id===year &&
+   x.semester===Number(semester) && x.grade===studentClass?.grade)
+   .sort((a,b)=>a.date.localeCompare(b.date)||a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
+ const scores=new Map(rows.map(({x,r})=>[x.id,r]));
+ const individual=[],averages=[];
+ for(const assessment of assessments){
+   const score=scores.get(assessment.id);
+   individual.push(score?.status==='scored'?score.value:null);
+   const group=metricRows(assessment).find(r=>r.class_id===studentClass.id);
+   averages.push(group?.n>0?group.avg:null);
+ }
+ if(![...individual,...averages].some(value=>value!=null))return empty('Chưa có điểm bài chung trong học kỳ đã chọn');
+ return lineChart([
+   {name:'Điểm học sinh',values:individual},
+   {name:'Trung bình lớp '+studentClass.name,values:averages}
+ ],assessments.map(x=>x.date.slice(5)));
+}
+async function studentModal(id){const s=api.allowedStudents().find(s=>s.id===id);if(!s)throw Error('Không có quyền xem hồ sơ này');const rows=db().scores.filter(r=>r.student_id===id).map(r=>({r,x:db().assessments.find(x=>x.id===r.assessment_id)})).filter(a=>a.x).sort((a,b)=>a.x.date.localeCompare(b.x.date));modal(s.name,`<p class="muted">${e(s.code)} · Chỉ hiển thị dữ liệu thuộc quyền xem của tài khoản.</p>${studentComparisonChart(id,rows)}<div class="notice">Đường điểm thể hiện biến động kết quả; cần xét độ khó và nhóm bài trước khi kết luận tiến bộ.</div>${table(['Năm học','Bài kiểm tra','Ngày','Điểm','Trạng thái','Nhận xét'],rows.map(a=>`<tr><td>${e(a.x.year_id)}</td><td>${e(a.x.name)}</td><td>${e(a.x.date)}</td><td>${num(a.r.value,1)}</td><td>${e(STATUS[a.r.status])}</td><td>${e(a.r.note)}</td></tr>`).join(''))}<div class="form-footer">${action('↓ Xuất hồ sơ Excel','export-student','primary',`data-id="${e(id)}"`)}</div>`)}
 async function handle(act,el){
  if(api.getMode()==='auth'&&!['logout','retry-live','menu','forgot-password','cancel-recovery','finish-recovery','recovery-back','new-account','reload-staff','repair-staff'].includes(act)&&!act.startsWith('nav-'))throw Error('Hãy tải lại dữ liệu Supabase trước khi thao tác.');
  if(act.startsWith('nav-')){if(api.getMode()==='auth'&&act!=='nav-accounts'){view=act.slice(4);await refresh();return;}if(api.getMode()==='live'){await api.reload();remoteMetrics=await api.metrics(year,semester);}view=act.slice(4);preview=null;search='';menu=false;if(view==='accounts'&&api.getMode()!=='demo'&&admin()){try{await api.loadStaffAccounts()}catch(error){toast(error.message,true)}}render();return}

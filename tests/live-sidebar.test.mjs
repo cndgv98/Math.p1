@@ -57,3 +57,21 @@ test('Class filter keeps all classes first and sorts permitted names alphabetica
   const dropdown=html.split('id="class-filter">')[1].split('</select>')[0];
   assert.deepEqual([...dropdown.matchAll(/>([^<>]+)<\/option>/g)].map(m=>m[1]),['Tất cả lớp được phép','10A1','10D2','10D10']);
 });
+test('Student and class trends use the same common assessments and retain missing results and zero',()=>{
+  const exam={kind:'common',year_id:'2026-2027',semester:1,grade:10};
+  const assessments=[{...exam,id:'b',date:'2026-10-01'},{...exam,id:'a',date:'2026-09-01'},
+    {...exam,id:'other',date:'2026-11-01',semester:2}];
+  const data={classes:[{id:'c',name:'10A1',year_id:exam.year_id,grade:10}],enrollments:[{student_id:'s',class_id:'c'}],assessments};
+  const api={getDB:()=>data,getMode:()=>'live'};
+  const scope=vm.createContext({...core,e:core.esc,api,rows:[{x:assessments[1],r:{status:'scored',value:0}}]});
+  vm.runInContext(source,scope);
+  const result=vm.runInContext(`remoteMetrics=[
+    {class_id:'other',assessment_id:'a',grade:10,n:2,avg:9},
+    {class_id:'c',assessment_id:'a',grade:10,n:3,avg:4},
+    {class_id:'c',assessment_id:'b',grade:10,n:2,avg:6}];
+    lineChart=(series,labels)=>({series,labels});studentComparisonChart('s',rows)`,scope);
+  assert.deepEqual(Array.from(result.labels),['09-01','10-01']);
+  assert.deepEqual(Array.from(result.series[0].values),[0,null]);
+  assert.deepEqual(Array.from(result.series[1].values),[4,6]);
+  assert.equal(result.series[1].name,'Trung bình lớp 10A1');
+});
