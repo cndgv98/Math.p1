@@ -30,9 +30,10 @@ const context={window:{}};
 vm.runInNewContext(fs.readFileSync(path.join(root,'config.js'),'utf8'),context);
 const config=context.window.APP_CONFIG;
 assert(config&&typeof config.supabaseUrl==='string'&&typeof config.supabaseKey==='string','Invalid APP_CONFIG');
-assert(Boolean(config.supabaseUrl)===Boolean(config.supabaseKey),'Configure both URL and publishable/anon key, or leave both empty');
+assert(!config.supabaseKey||config.supabaseUrl,'A publishable key requires a Project URL; an empty key keeps Demo available');
 if(config.supabaseUrl)assert(/^https:\/\/[^/]+\/?$/.test(config.supabaseUrl),'Supabase URL must use HTTPS and have no path');
 assert(!config.supabaseKey.startsWith('sb_secret_'),'Secret key must never be deployed');
+if(config.supabaseKey)assert(/^sb_publishable_[A-Za-z0-9_-]+$/.test(config.supabaseKey),'Use a Supabase Publishable Key for Admin Auth');
 if(config.supabaseKey.split('.').length===3){
   const payload=JSON.parse(Buffer.from(config.supabaseKey.split('.')[1],'base64url').toString());
   assert(payload.role==='anon','Only anon JWT key may be published');
@@ -51,5 +52,5 @@ try{
  assert.equal((await fetch(base+'/Math.p1/backend/schema.sql')).status,404);
  assert.equal((await fetch(base+'/Math.p1/unknown')).status,404);
  console.log('PASS: artifact layout, config, storage compatibility, root/subpath HTTP, no backend exposed.');
- console.log(config.supabaseUrl?'Mode: Supabase configured (network login not tested).':'Mode: demo; configure Supabase to use live accounts.');
+ console.log(config.supabaseKey?'Mode: Admin Auth configured (network login not tested).':'Mode: demo available; Publishable Key not supplied, live login disabled.');
 }finally{await new Promise(resolve=>server.close(resolve));}

@@ -1,11 +1,12 @@
--- Chạy MỘT LẦN trong SQL Editor của một dự án Supabase mới.
+-- Chạy MỘT LẦN trong SQL Editor của dự án chưa có các bảng học tập (giữ bảng profiles đã có).
 -- Không đưa dữ liệu học sinh hoặc khóa dịch vụ vào kho GitHub.
 begin;
 create table public.years(id text primary key check(id ~ '^\d{4}-\d{4}$'), status text not null default 'active' check(status in ('active','archived')));
 create table public.classes(id uuid primary key default gen_random_uuid(),year_id text not null references public.years(id),name text not null,grade smallint not null check(grade between 10 and 12),unique(year_id,name));
 create table public.students(id uuid primary key default gen_random_uuid(),code text not null unique check(length(trim(code))>0),name text not null);
-create table public.profiles(id uuid primary key references auth.users(id),name text not null,email text not null unique,role text not null check(role in ('admin','teacher','student')),active boolean not null default true,student_id uuid references public.students(id),check(role<>'student' or student_id is not null));
-create unique index one_student_account on public.profiles(student_id) where role='student';
+create table if not exists public.profiles(id uuid primary key references auth.users(id),name text not null,email text not null unique,role text not null check(role in ('admin','teacher','student')),active boolean not null default true,student_id uuid references public.students(id),check(role<>'student' or student_id is not null));
+alter table public.profiles add column if not exists student_id uuid references public.students(id);
+create unique index one_student_account on public.profiles(student_id) where student_id is not null;
 create table public.enrollments(id uuid primary key default gen_random_uuid(),class_id uuid not null references public.classes(id),student_id uuid not null references public.students(id),unique(class_id,student_id));
 create table public.assignments(id uuid primary key default gen_random_uuid(),class_id uuid not null references public.classes(id),teacher_id uuid not null references public.profiles(id),active boolean not null default true,unique(class_id,teacher_id));
 create table public.assessments(id uuid primary key default gen_random_uuid(),year_id text not null references public.years(id),semester smallint not null check(semester in (1,2)),grade smallint not null check(grade between 10 and 12),name text not null,date date not null,kind text not null check(kind in ('regular','common')),class_id uuid references public.classes(id),threshold numeric(4,2) not null default 5 check(threshold between 0 and 10),comparison_group text not null default '',topic text not null default '',locked boolean not null default false,created_by uuid not null references public.profiles(id),check((kind='common' and class_id is null) or (kind='regular' and class_id is not null)));
@@ -19,12 +20,12 @@ create index assignment_teacher on public.assignments(teacher_id);
 create index assessment_scope on public.assessments(year_id,semester,grade);
 create index audit_assessment on public.audit(assessment_id,at);
 
-create function public.app_role() returns text language sql stable security definer set search_path=public,pg_temp as $$select role from public.profiles where id=auth.uid() and active$$;
+create function public.app_role() returns text language sql stable security definer set search_path=public,pg_temp as $$select role::text from public.profiles where id=auth.uid() and active$$;
 create function public.is_admin() returns boolean language sql stable security definer set search_path=public,pg_temp as $$select coalesce(public.app_role()='admin',false)$$;
 create function public.can_class(p_class uuid) returns boolean language sql stable security definer set search_path=public,pg_temp as $$select public.is_admin() or (public.app_role()='teacher' and exists(select 1 from public.assignments where class_id=p_class and teacher_id=auth.uid() and active))$$;
-create function public.can_student(p_student uuid) returns boolean language sql stable security definer set search_path=public,pg_temp as $$select public.is_admin() or exists(select 1 from public.profiles where id=auth.uid() and active and role='student' and student_id=p_student) or (public.app_role()='teacher' and exists(select 1 from public.enrollments en join public.assignments a on a.class_id=en.class_id where en.student_id=p_student and a.teacher_id=auth.uid() and a.active))$$;
+create function public.can_student(p_student uuid) returns boolean language sql stable security definer set search_path=public,pg_temp as $$select public.is_admin() or exists(select 1 from public.profiles where id=auth.uid() and active and role::text='student' and student_id=p_student) or (public.app_role()='teacher' and exists(select 1 from public.enrollments en join public.assignments a on a.class_id=en.class_id where en.student_id=p_student and a.teacher_id=auth.uid() and a.active))$$;
 create function public.can_read_score(p_exam uuid,p_student uuid) returns boolean language sql stable security definer set search_path=public,pg_temp as $$
- select public.is_admin() or exists(select 1 from public.assessments x join public.classes c on c.year_id=x.year_id and c.grade=x.grade and (x.class_id is null or x.class_id=c.id) join public.enrollments en on en.class_id=c.id where x.id=p_exam and en.student_id=p_student and (public.can_class(c.id) or exists(select 1 from public.profiles p where p.id=auth.uid() and p.active and p.role='student' and p.student_id=p_student)))
+ select public.is_admin() or exists(select 1 from public.assessments x join public.classes c on c.year_id=x.year_id and c.grade=x.grade and (x.class_id is null or x.class_id=c.id) join public.enrollments en on en.class_id=c.id where x.id=p_exam and en.student_id=p_student and (public.can_class(c.id) or exists(select 1 from public.profiles p where p.id=auth.uid() and p.active and p.role::text='student' and p.student_id=p_student)))
 $$;
 create function public.can_write_exam(p_exam uuid) returns boolean language sql stable security definer set search_path=public,pg_temp as $$select exists(select 1 from public.assessments x where x.id=p_exam and not x.locked and (public.is_admin() or (public.app_role()='teacher' and x.kind='regular' and public.can_class(x.class_id) and exists(select 1 from public.years y where y.id=x.year_id and y.status='active'))))$$;
 
@@ -59,16 +60,15 @@ create function public.log_score_change() returns trigger language plpgsql secur
 create trigger score_audit after insert or update on public.scores for each row execute function public.log_score_change();
 
 do $$declare t text;begin foreach t in array array['years','classes','students','profiles','enrollments','assignments','assessments','thresholds','scores','supports','audit'] loop execute format('alter table public.%I enable row level security',t);execute format('revoke all on public.%I from anon,authenticated',t);execute format('grant select on public.%I to authenticated',t);end loop;end$$;
-grant insert,update on public.years,public.classes,public.students,public.profiles,public.enrollments,public.assignments,public.assessments,public.thresholds,public.supports to authenticated;
+grant insert,update on public.years,public.classes,public.students,public.enrollments,public.assignments,public.assessments,public.thresholds,public.supports to authenticated;
 create policy years_read on public.years for select to authenticated using(public.app_role() is not null);
 create policy years_write on public.years for all to authenticated using(public.is_admin()) with check(public.is_admin());
 create policy classes_read on public.classes for select to authenticated using(public.app_role() is not null);
 create policy classes_write on public.classes for all to authenticated using(public.is_admin()) with check(public.is_admin());
 create policy students_read on public.students for select to authenticated using(public.can_student(id));
 create policy students_write on public.students for all to authenticated using(public.is_admin()) with check(public.is_admin());
-create policy profiles_read on public.profiles for select to authenticated using(id=auth.uid() or public.is_admin());
-create policy profiles_write on public.profiles for all to authenticated using(public.is_admin()) with check(public.is_admin());
-create policy enrollments_read on public.enrollments for select to authenticated using(public.can_class(class_id) or exists(select 1 from public.profiles p where p.id=auth.uid() and p.active and p.role='student' and p.student_id=enrollments.student_id));
+create policy academic_profile_read on public.profiles for select to authenticated using(id=auth.uid());
+create policy enrollments_read on public.enrollments for select to authenticated using(public.can_class(class_id) or exists(select 1 from public.profiles p where p.id=auth.uid() and p.active and p.role::text='student' and p.student_id=enrollments.student_id));
 create policy enrollments_write on public.enrollments for all to authenticated using(public.is_admin()) with check(public.is_admin());
 create policy assignments_read on public.assignments for select to authenticated using(public.is_admin() or (teacher_id=auth.uid() and public.app_role()='teacher'));
 create policy assignments_write on public.assignments for all to authenticated using(public.is_admin()) with check(public.is_admin());
@@ -145,7 +145,7 @@ end$$;
 create function public.restore_backup(p_backup jsonb) returns void language plpgsql security definer set search_path=public,pg_temp as $$declare t text;cols text;updates text;conflict_cols text;payload jsonb;begin
  if not public.is_admin() then raise exception 'Không có quyền';end if;
  if jsonb_typeof(p_backup->'years')<>'array' then raise exception 'Bản sao lưu không hợp lệ';end if;
- for t in select unnest(array['years','classes','students','profiles','enrollments','assignments','assessments','thresholds','scores','supports','audit']) loop
+ for t in select unnest(array['years','classes','students','enrollments','assignments','assessments','thresholds','scores','supports','audit']) loop
   if jsonb_typeof(p_backup->t)<>'array' then raise exception 'Thiếu bảng %',t;end if;
   select string_agg(quote_ident(column_name),',' order by ordinal_position),string_agg(format('%I=excluded.%I',column_name,column_name),',' order by ordinal_position) filter(where column_name<>'id' and not(t='scores' and column_name in ('assessment_id','student_id'))) into cols,updates from information_schema.columns where table_schema='public' and table_name=t;
   conflict_cols=case when t='scores' then 'assessment_id,student_id' else 'id' end;
@@ -160,7 +160,7 @@ create function public.restore_backup(p_backup jsonb) returns void language plpg
 end$$;
 
 -- Các helper nội bộ chỉ cấp những hàm cần thiết, không mở mặc định cho anon.
-revoke execute on all functions in schema public from public,anon,authenticated;
+revoke execute on function public.app_role(),public.is_admin(),public.can_class(uuid),public.can_student(uuid),public.can_read_score(uuid,uuid),public.can_write_exam(uuid),public.save_scores(uuid,jsonb),public.class_metrics(text,integer),public.import_roster(jsonb),public.rollover_year(text,text),public.restore_backup(jsonb) from public,anon,authenticated;
 grant execute on function public.app_role(),public.is_admin(),public.can_class(uuid),public.can_student(uuid),public.can_read_score(uuid,uuid),public.can_write_exam(uuid),public.save_scores(uuid,jsonb),public.class_metrics(text,integer),public.import_roster(jsonb),public.rollover_year(text,text),public.restore_backup(jsonb) to authenticated;
 insert into public.years(id) values('2026-2027');
 commit;

@@ -1,0 +1,5 @@
+# Đặt trong supabase/config.toml của Supabase CLI.
+# Hàm tự xác minh JWT bằng auth.getUser(token) rồi đọc role từ profiles.
+# Không bỏ hai bước kiểm tra này khi dùng publishable key mới.
+[functions.manage-users]
+verify_jwt = false

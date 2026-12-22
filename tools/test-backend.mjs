@@ -1,5 +1,5 @@
 import fs from 'node:fs';import assert from 'node:assert/strict';
-const {PGlite}=await import('@electric-sql/pglite').catch(()=>import('../test-deps/package/dist/index.js'));
+const {PGlite}=await import(process.env.PGLITE_MODULE || '@electric-sql/pglite').catch(()=>import('../test-deps/package/dist/index.js'));
 const pg=new PGlite();let checks=0;
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 async function run(sql,params=[]){return pg.query(sql,params)}
@@ -7,6 +7,8 @@ async function login(n){await pg.exec('reset role');await run("select set_config
 async function rejects(fn){let threw=false;try{await fn()}catch{threw=true}assert(threw,'Expected database to reject operation');checks++;}
 try{
  await pg.exec(`create role anon;create role authenticated;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;grant usage on schema public,auth to anon,authenticated;`);
+ await pg.exec("create role service_role bypassrls;create function auth.role() returns text language sql stable as $$select current_setting('role')$$;alter table auth.users add column email text;create table public.profiles(id uuid primary key references auth.users(id),role text not null);");
+ await pg.exec(fs.readFileSync(new URL('../backend/staff-accounts.sql',import.meta.url),'utf8'));
  await pg.exec(fs.readFileSync(new URL('../backend/schema.sql',import.meta.url),'utf8'));console.log('PASS schema compiles in PostgreSQL');checks++;
  await pg.exec(`insert into auth.users values('${id(1)}'),('${id(2)}'),('${id(3)}');
  insert into students(id,code,name) values('${id(11)}','001','A'),('${id(12)}','002','B'),('${id(13)}','003','C');
@@ -22,7 +24,7 @@ try{
  const metrics=(await run('select class_metrics($1,$2) result',['2026-2027',1])).rows[0].result;assert.equal(metrics.filter(r=>r.assessment_id===id(31)).length,2);assert.equal(Number(metrics.find(r=>r.class_id===id(21)&&r.assessment_id===id(31)).avg),5);checks++;console.log('PASS teacher receives aggregated comparison for other classes');
  await rejects(()=>run('select save_scores($1,$2)',[id(31),JSON.stringify(rows)]));
  await rejects(()=>run('update scores set value=9 where student_id=$1',[id(11)]));
- await run('update profiles set role=$1 where id=$2',['admin',id(2)]);assert.equal((await run('select role from profiles where id=$1',[id(2)])).rows[0].role,'teacher');checks++;
+ await rejects(()=>run('update profiles set role=$1 where id=$2',['admin',id(2)]));assert.equal((await run('select role from profiles where id=$1',[id(2)])).rows[0].role,'teacher');checks++;
  await run('select save_scores($1,$2)',[id(32),JSON.stringify([{student_id:id(11),value:8,status:'scored',version:0,note:'First'}])]);checks++;console.log('PASS teacher writes only assigned regular assessment');
  await rejects(()=>run('select save_scores($1,$2)',[id(32),JSON.stringify([{student_id:id(13),value:8,status:'scored',version:0}])]));
  await rejects(()=>run('select save_scores($1,$2)',[id(32),JSON.stringify([{student_id:id(11),value:9,status:'scored',version:0}])]));
